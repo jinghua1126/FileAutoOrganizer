@@ -37,7 +37,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $null = gh release view "v${{ steps.ver.outputs.version }}" 2>&1
+          # Runner 默认 ErrorActionPreference=Stop，gh 对不存在的 Release 返回非零会直接终止，先放宽
+          $ErrorActionPreference = 'Continue'
+          gh release view "v${{ steps.ver.outputs.version }}" *> $null
           if ($LASTEXITCODE -eq 0) { "exists=true" >> $env:GITHUB_OUTPUT } else { "exists=false" >> $env:GITHUB_OUTPUT }
 
       - name: Build
