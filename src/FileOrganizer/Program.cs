@@ -238,34 +238,6 @@ internal static partial class Program
             return;
         }
 
-        if (args.Length > 0 && args[0] == "--sponsortest" && args.Length > 1)
-        {
-            // v1.0.0：赞助码弹窗截图核对（比例 2:3、文字不压图），供出包前自查
-            var form = new MainForm(DemoConfig());
-            form.Show();
-            Application.DoEvents();
-            using (var img = MainForm.LoadSponsorImage())
-            {
-                if (img == null) { Print("SPONSOR_IMG missing"); Flush(); return; }
-                Print("SPONSOR_IMG " + img.Width + "x" + img.Height);
-                using (var dlg = form.CreateSponsorDialog(img))
-                {
-                    dlg.Show();
-                    Application.DoEvents();
-                    dlg.Location = new Point(-32000, 0);
-                    Application.DoEvents();
-                    using (var bmp = new Bitmap(dlg.Width, dlg.Height))
-                    {
-                        dlg.DrawToBitmap(bmp, new Rectangle(0, 0, dlg.Width, dlg.Height));
-                        bmp.Save(args[1], ImageFormat.Png);
-                    }
-                    Print("SPONSOR_SHOT_SAVED " + args[1]);
-                }
-            }
-            Flush();
-            return;
-        }
-
         if (args.Length > 0 && args[0] == "--movetest")
         {
             RunMoveTest();

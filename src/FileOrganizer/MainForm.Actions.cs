@@ -393,7 +393,7 @@ public partial class MainForm
     /// </summary>
     private void UndoLast()
     {
-        if (_running) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        if (_running || _preflighting) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
 
         var rec = UndoStore.Load();
         if (rec == null || !rec.HasEntries)
@@ -573,7 +573,7 @@ public partial class MainForm
 
     private void DoStart()
     {
-        if (_running) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        if (_running || _preflighting) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
 
         int rules = _cfg.Groups.Where(g => g.Enabled).Sum(g => g.Rules.Count(r => r.Enabled));
         int groups = _cfg.Groups.Count(g => g.Enabled);
@@ -629,69 +629,79 @@ public partial class MainForm
 
         if (jobs.Count == 0) { next(); return; }
 
+        // 2026-12-21：预检在后台跑的这段时间也算“执行中”，否则两个入口能前后脚都挤进来
+        if (_running || _preflighting) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        _preflighting = true;
         SetHint("执行前检查路径…");
-        Task.Run(() =>
+        try
         {
-            var bad = new List<string>();
-            foreach (var j in jobs)
+            Task.Run(() =>
             {
-                var res = PathCheck.Check(j.path);
-                if (!res.Usable) bad.Add($"「{j.where}」{j.label}：{res.Summary}");
-            }
-            return bad;
-        }).ContinueWith(t =>
-        {
-            try
-            {
-                BeginInvoke(new Action(() =>
+                var bad = new List<string>();
+                foreach (var j in jobs)
                 {
-                    var bad = (t.IsFaulted || t.Result == null) ? new List<string>() : t.Result;
-                    if (bad.Count == 0) { next(); return; }
+                    var res = PathCheck.Check(j.path);
+                    if (!res.Usable) bad.Add($"「{j.where}」{j.label}：{res.Summary}");
+                }
+                return bad;
+            }).ContinueWith(t =>
+            {
+                try
+                {
+                    BeginInvoke(new Action(() =>
+                    {
+                        _preflighting = false;
+                        var bad = (t.IsFaulted || t.Result == null) ? new List<string>() : t.Result;
+                        if (bad.Count == 0) { next(); return; }
 
-                    foreach (var s in bad) Log(LogKind.Info, "预检 — " + s);
-                    var msg = string.Join("\n", bad.Take(8));
-                    if (bad.Count > 8) msg += $"\n…还有 {bad.Count - 8} 处";
+                        foreach (var s in bad) Log(LogKind.Info, "预检 — " + s);
+                        var msg = string.Join("\n", bad.Take(8));
+                        if (bad.Count > 8) msg += $"\n…还有 {bad.Count - 8} 处";
 
-                    if (MessageBox.Show(this,
-                            "这些路径现在访问不到（网络盘断开、目录被移走、或没有权限）：\n\n" + msg +
-                            "\n\n继续执行会跳过这些路径对应的操作，确定开始？",
-                            "执行前路径检查", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
-                        next();
-                    else
-                        SetHint("已取消：" + bad.Count + " 个路径访问不到", true);
-                }));
-            }
-            catch { }
-        });
+                        if (MessageBox.Show(this,
+                                "这些路径现在访问不到（网络盘断开、目录被移走、或没有权限）：\n\n" + msg +
+                                "\n\n继续执行会跳过这些路径对应的操作，确定开始？",
+                                "执行前路径检查", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                            next();
+                        else
+                            SetHint("已取消：" + bad.Count + " 个路径访问不到", true);
+                    }));
+                }
+                catch { _preflighting = false; }
+            });
+        }
+        catch
+        {
+            _preflighting = false;
+            throw;
+        }
     }
 
     private void RunGroup(RuleGroup g)
     {
-        if (_running) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        if (_running || _preflighting) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
 
         var tip = g.Enabled
             ? "只执行组「" + g.Name + "」里的规则？（其他组不参与）"
             : "组「" + g.Name + "」当前是停用状态，仍要单独执行吗？";
         if (MessageBox.Show(this, tip, "确认执行", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
-        bool wasEnabled = g.Enabled;
-        g.Enabled = true;      // 用户明确点了执行，临时放开组开关；规则自身开关仍然生效
-        try
+        // 2026-12-21：给引擎一份“临时启用”的克隆，不在原对象上来回改 Enabled——
+        // 以前 finally 在后台线程读 Enabled 之前就把它还原成 false，停用组单跑可能直接空跑。
+        var runGroup = g.Clone();
+        runGroup.Enabled = true;      // 用户明确点了执行，临时放开组开关；规则自身开关仍然生效
+        var scoped = new AppConfig
         {
-            var scoped = new AppConfig
-            {
-                Options = _cfg.Options,
-                Auto = _cfg.Auto,
-                Groups = new List<RuleGroup> { g }
-            };
-            RunCore("单组[" + g.Name + "]", scoped);
-        }
-        finally { g.Enabled = wasEnabled; }
+            Options = _cfg.Options,
+            Auto = _cfg.Auto,
+            Groups = new List<RuleGroup> { runGroup }
+        };
+        RunCore("单组[" + g.Name + "]", scoped);
     }
 
     private void RunNow()
     {
-        if (_running) { Log(LogKind.Skip, "定时：上次还没执行完，本次跳过"); return; }
+        if (_running || _preflighting) { Log(LogKind.Skip, "定时：上次还没执行完，本次跳过"); return; }
         // v3.3.4：托盘「立即整理文件」同样只跑文件规则，文件夹任务不跟着执行
         RunCore("手动·文件", null, true, ManualFileFilter());
     }
@@ -855,7 +865,7 @@ public partial class MainForm
     internal bool TimerRunning => _timer != null && _timer.Enabled;
 
     /// <summary>诊断用：当前是否有任务正在执行（含队列中未开始）</summary>
-    internal bool ScheduleBusy => _running || _queueRunning;
+    internal bool ScheduleBusy => _running || _preflighting || _queueRunning;
 
     /// <summary>诊断用：日志快照（断言"真的跑过、来源标了定时"）</summary>
     internal string[] LogSnapshot()
@@ -905,9 +915,9 @@ public partial class MainForm
 
             if (fired.Count == 0) { RefreshAllScheduleBadges(); return; }
 
-            if (_running || _queueRunning)
+            if (_running || _preflighting || _queueRunning)
             {
-                // 重入保护：上一批还没跑完，本轮到点的项跳过并写清楚日志，不并发
+                // 重入保护：上一批还没跑完（或还在预检），本轮到点的项跳过并写清楚日志，不并发
                 foreach (var s in fired)
                     Log(LogKind.Skip, "定时：「" + ScheduleName(s) + "」到点，但上一批还没执行完，本次跳过");
                 RefreshAllScheduleBadges();
@@ -929,7 +939,7 @@ public partial class MainForm
     /// <summary>按队列串行执行到下一条；来源前缀区分「定时·」与「手动·」。</summary>
     private void PumpRunQueue(string sourcePrefix)
     {
-        if (_queueRunning || _running) return;
+        if (_queueRunning || _running || _preflighting) return;
         if (_runQueue.Count == 0) { _queueRunning = false; return; }
         _queueRunning = true;
 
@@ -976,7 +986,7 @@ public partial class MainForm
     /// <summary>「立即执行全部」：手动触发两类所有启用定时的项，来源标「手动」。</summary>
     internal void RunAllSchedulesNow()
     {
-        if (_running || _queueRunning) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        if (_running || _preflighting || _queueRunning) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
         var enabled = _cfg.Schedules.Where(s => s != null && s.Enabled).ToList();
         if (enabled.Count == 0)
         {
@@ -992,7 +1002,7 @@ public partial class MainForm
     /// <summary>v2.9.0：文件夹页「立即执行」——只跑所有启用的文件夹任务，不碰文件规则。</summary>
     internal void RunAllFolderTasksNow()
     {
-        if (_running || _queueRunning) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        if (_running || _preflighting || _queueRunning) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
 
         var usable = _cfg.FolderTasks.Where(t => t != null && t.Enabled && t.Subdirs != null && t.Subdirs.Count > 0 &&
             ((t.DoMove && !string.IsNullOrWhiteSpace(t.MoveTarget)) ||
@@ -1019,25 +1029,23 @@ public partial class MainForm
     internal void RunOneFolderTask(FolderTask t)
     {
         if (t == null) return;
-        if (_running || _queueRunning) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
+        if (_running || _preflighting || _queueRunning) { MessageBox.Show(this, "正在执行中，请稍候。", "提示"); return; }
 
         var tip = t.Enabled
             ? "只执行文件夹任务「" + t.Name + "」？（其他任务不参与）"
             : "文件夹任务「" + t.Name + "」当前是停用状态，仍要单独执行吗？";
         if (MessageBox.Show(this, tip, "确认执行", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
-        bool wasEnabled = t.Enabled;
-        t.Enabled = true;   // 用户明确点了执行，临时放开任务开关
-        try
+        // 2026-12-21：给引擎一份“临时启用”的克隆，不在原对象上来回改 Enabled——
+        // 以前 finally 在后台线程开始扫描前就把它还原成 false，停用任务单跑会空跑。
+        var runTask = t.Clone();
+        runTask.Enabled = true;   // 用户明确点了执行，临时放开任务开关
+        var scoped = new AppConfig
         {
-            var scoped = new AppConfig
-            {
-                Options = _cfg.Options, Auto = _cfg.Auto,
-                FolderTasks = new List<FolderTask> { t }
-            };
-            RunCore("单任务[" + t.Name + "]", scoped);
-        }
-        finally { t.Enabled = wasEnabled; }
+            Options = _cfg.Options, Auto = _cfg.Auto,
+            FolderTasks = new List<FolderTask> { runTask }
+        };
+        RunCore("单任务[" + t.Name + "]", scoped);
     }
 
     // ================= CSV 导入导出 =================

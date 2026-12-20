@@ -41,6 +41,35 @@ public static class ConfigStore
     /// <summary>当前生效的配置目录（沙箱时是临时目录）</summary>
     public static string Dir => _dirOverride ?? RealDir;
 
+    /// <summary>
+    /// 诊断沙箱的路径闸门（2026-12-21）：沙箱模式只允许碰临时目录。
+    /// 以前的 UseSandbox 只重定向“写配置/写台账”，引擎仍会按真实配置里的 D:\... 路径搬文件——
+    /// 2026-12-20 晚 --selfcheck 就是借这个口子把真实的「本周文件」子文件夹搬走的。
+    /// 这里把“能碰的路径”限死在系统临时目录（含沙箱配置目录）内；非沙箱正常运行不受影响。
+    /// </summary>
+    public static bool IsPathInSandbox(string path)
+    {
+        if (!Sandboxed) return true;
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        string full;
+        try { full = Path.GetFullPath(path.Trim()); }
+        catch { return false; }
+        full = full.TrimEnd('\\', '/');
+        foreach (var root in new[] { Path.GetTempPath(), Dir })
+        {
+            try
+            {
+                var r = Path.GetFullPath(root).TrimEnd('\\', '/');
+                if (r.Length == 0) continue;
+                if (string.Equals(full, r, StringComparison.OrdinalIgnoreCase) ||
+                    full.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            catch { }
+        }
+        return false;
+    }
+
     private static string ConfigPath => Path.Combine(Dir, "config.json");
     private static string BackupPath => Path.Combine(Dir, "config.last.json");
 

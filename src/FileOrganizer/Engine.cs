@@ -591,6 +591,47 @@ public class Engine
         return rep;
     }
 
+    /// <summary>
+    /// 2026-12-21：列出启用的任务里所有落在诊断沙箱（临时目录）之外的路径。
+    /// 诊断/自检进程里只要返回非空，Execute 直接整批拒绝——绝不按真实配置的 D:\... 路径动文件。
+    /// </summary>
+    private List<string> FindSandboxOutsidePaths()
+    {
+        var list = new List<string>();
+        if (_cfg == null) return list;
+        if (_cfg.Groups != null)
+        {
+            foreach (var g in _cfg.Groups)
+            {
+                if (g == null || !g.Enabled || g.Rules == null) continue;
+                foreach (var r in g.Rules)
+                {
+                    if (r == null || !r.Enabled) continue;
+                    AddIfOutside(list, r.SourceDir);
+                    if (r.DoMove) AddIfOutside(list, r.MoveTarget);
+                    if (r.DoCopy) AddIfOutside(list, r.CopyTarget);
+                }
+            }
+        }
+        if (_cfg.FolderTasks != null)
+        {
+            foreach (var t in _cfg.FolderTasks)
+            {
+                if (t == null || !t.Enabled) continue;
+                AddIfOutside(list, t.SourceDir);
+                if (t.DoMove) AddIfOutside(list, t.MoveTarget);
+                if (t.DoCopy) AddIfOutside(list, t.CopyTarget);
+            }
+        }
+        return list;
+    }
+
+    private static void AddIfOutside(List<string> list, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!ConfigStore.IsPathInSandbox(path)) list.Add(path);
+    }
+
     public ExecResult Execute(string source = "手动", EngineFilter filter = null)
     {
         var result = new ExecResult();
@@ -601,6 +642,23 @@ public class Engine
             Source = source
         };
         _currentUndoId = result.Undo.Id;
+
+        // ★ 2026-12-21：诊断沙箱硬闸门。自检/诊断只在临时目录里干活；配置里只要有一条启用的
+        // 任务/规则指向真实磁盘路径（如 D:\...），连扫描都不做，整批拒绝。
+        if (ConfigStore.Sandboxed)
+        {
+            var outside = FindSandboxOutsidePaths();
+            if (outside.Count > 0)
+            {
+                foreach (var s in outside.Take(10))
+                    _log(LogKind.Error, "诊断沙箱拒绝：路径不在临时目录内 — " + s);
+                _log(LogKind.Error, "诊断沙箱拒绝执行：共 " + outside.Count + " 条沙箱外路径，未做任何改动");
+                result.Fail = outside.Count;
+                _progress(0, 0);
+                return result;
+            }
+        }
+
         _log(LogKind.Info, source + " 开始执行（复制先于移动；移动校验成功后才删源）");
 
         var rep = BuildPlanReport(source, false, filter);
@@ -677,6 +735,9 @@ public class Engine
 
     private string DoOne(PlanItem p, UndoEntry entry)
     {
+        // 2026-12-21：第二道闸（纵深防御）——沙箱模式下任何一条落盘动作都必须落在临时目录内
+        if (!ConfigStore.IsPathInSandbox(p.SourcePath) || !ConfigStore.IsPathInSandbox(p.TargetDir))
+            throw new InvalidOperationException("诊断沙箱拒绝操作临时目录之外的路径");
         var destDir = p.TargetDir.Trim();
         if (!File.Exists(p.SourcePath)) throw new FileNotFoundException("源文件已不存在");
 
@@ -755,6 +816,9 @@ public class Engine
     /// </summary>
     private string DoFolder(PlanItem p, UndoEntry entry)
     {
+        // 2026-12-21：第二道闸（纵深防御）——沙箱模式下文件夹搬移/复制同样只许在临时目录内
+        if (!ConfigStore.IsPathInSandbox(p.SourcePath) || !ConfigStore.IsPathInSandbox(p.TargetDir))
+            throw new InvalidOperationException("诊断沙箱拒绝操作临时目录之外的路径");
         var src = p.SourcePath;
         var destRoot = p.TargetDir.Trim();
         if (!Directory.Exists(src)) return "跳过（源子文件夹已不存在）";

@@ -350,12 +350,19 @@ public partial class MainForm
             });
             _cfg.Groups.Add(addedGroup);
 
-            var eng = new Engine(_cfg, new Engine.Options { Dup = "rename" }, (k, m) => { }, (i, n) => { }, () => false);
+            // ★ 2026-12-21：自检引擎只吃“纯临时配置”，绝不能把 _cfg（真实配置副本）交给无过滤器的 Engine。
+            // 12-20 晚 --selfcheck 就是用 _cfg 把真实启用的「本周文件」文件夹任务连真实文件规则一起执行了。
+            var testCfg = new AppConfig { Options = _cfg.Options, Auto = _cfg.Auto };
+            testCfg.Groups.Add(addedGroup);
+            testCfg.FolderTasks.Add(addedTask);
+
+            var eng = new Engine(testCfg, new Engine.Options { Dup = "rename" }, (k, m) => { }, (i, n) => { }, () => false);
             var rep = eng.BuildPlanReport("自检");
             bool order = rep.Items.Count >= 2 && rep.Items[0].Kind == "文件夹" && rep.Items.Any(p => p.Kind == "文件");
             lines.Add("FOLDER_ORDER " + (order ? "OK(文件夹项排在文件项之前)" : "FAIL items=" + rep.Items.Count));
 
             var res = eng.Execute("自检");
+            UndoStore.Save(res.Undo, out _);   // 自检产生的台账只落在沙箱目录里留痕，不碰真实台账
             bool moved = !Directory.Exists(Path.Combine(tmp, "子A")) &&
                          File.Exists(Path.Combine(tmp, "移动目标", "子A", "内容.txt"));
             lines.Add("FOLDER_MOVE_VERIFY " + (res.Fail == 0 && moved
@@ -375,6 +382,24 @@ public partial class MainForm
             bool renamed = Directory.Exists(Path.Combine(t2.CopyTarget, "子B_1")) &&
                            Directory.Exists(Path.Combine(tmp, "子B"));
             lines.Add("FOLDER_RENAME " + (renamed ? "OK(同名加 _1，源保留)" : "FAIL"));
+
+            // 8) 沙箱硬闸门：诊断进程拿到指向真实盘（临时目录之外）的任务，必须整批拒绝、不建任何目录
+            var guardSrc = Path.Combine(Path.GetPathRoot(tmp) ?? "C:\\",
+                "fo-sandbox-guard-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            var guardCfg = new AppConfig();
+            var guardGroup = new RuleGroup { Name = "越界测试" };
+            guardGroup.Rules.Add(new FileRule
+            {
+                Name = "越界规则", SourceDir = guardSrc, Prefix = "a", Suffix = "txt",
+                DoMove = true, MoveTarget = guardSrc + "-目标"
+            });
+            guardCfg.Groups.Add(guardGroup);
+            var guardRes = new Engine(guardCfg, new Engine.Options { Dup = "rename" }, (k, m) => { }, (i, n) => { }, () => false)
+                .Execute("自检");
+            bool guardOk = guardRes.Fail > 0 && !Directory.Exists(guardSrc) && !Directory.Exists(guardSrc + "-目标");
+            lines.Add("SANDBOX_GUARD " + (guardOk
+                ? "OK(诊断模式拒绝执行临时目录外的路径)"
+                : "FAIL fail=" + guardRes.Fail));
         }
         catch (Exception ex)
         {

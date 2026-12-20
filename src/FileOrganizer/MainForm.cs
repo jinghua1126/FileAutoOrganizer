@@ -29,7 +29,6 @@ public partial class MainForm : Form
     internal Control _header, _tabBar;
     private Panel _pageRules, _pageFolders, _pageSchedule, _pageLog;
     private Button _tabRules, _tabFolders, _tabSchedule, _tabLog;
-    private LinkLabel _lnkSponsor;   // v1.0.0：请作者喝咖啡（页签栏右侧，不抢眼）
     internal ListBox _logBox;
     internal ToolTip _tip;                          // 路径检查结果提示（本地/网络/WebDAV/不可写）
     internal ProgressBar _bar;
@@ -43,6 +42,8 @@ public partial class MainForm : Form
     internal System.Windows.Forms.Timer _timer;
     internal System.Windows.Forms.Timer _saveTimer;   // 配置写盘防抖
     internal bool _running;
+    // 2026-12-21：执行前路径预检正在进行（堵住预检窗口内再次点“开始”/定时误触发）
+    internal bool _preflighting;
     // v3.3.5：覆盖授权改用 _cfg.Options.OverwriteConfirmed 持久化，不再用内存字段（重启后会丢失）
     private System.Threading.CancellationTokenSource _cts;
 
@@ -160,10 +161,6 @@ public partial class MainForm : Form
         var miAbout = new ToolStripMenuItem("关于…");
         miAbout.Click += (s, e) => RunAfterMenu(ShowAbout);
 
-        // v1.0.0：托盘也能找到赞助码入口，和页签栏右侧的链接同一个弹窗
-        var miSponsor = new ToolStripMenuItem("请作者喝杯咖啡…");
-        miSponsor.Click += (s, e) => RunAfterMenu(ShowSponsor);
-
         // 任务栏图标变默认图标时不用再去找命令行：这里一点就清缓存
         var miIcon = new ToolStripMenuItem("修复任务栏图标…");
         miIcon.Click += (s, e) => RunAfterMenu(FixTaskbarIcon);
@@ -179,7 +176,6 @@ public partial class MainForm : Form
         _trayMenu.Items.Add(miRun);
         _trayMenu.Items.Add(miAutoStart);
         _trayMenu.Items.Add(miAbout);
-        _trayMenu.Items.Add(miSponsor);
         _trayMenu.Items.Add(miIcon);
         _trayMenu.Items.Add(miCfgRestore);
         _trayMenu.Items.Add(new ToolStripSeparator());
@@ -318,82 +314,6 @@ public partial class MainForm : Form
             MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    /// <summary>
-    /// v1.0.0：赞助码弹窗。资源内嵌（sponsor.png），
-    /// 按原图 2:3 比例显示在 320×480 的框里，不拉伸。
-    /// </summary>
-    internal void ShowSponsor()
-    {
-            using (var img = LoadSponsorImage())
-            {
-                if (img == null)
-                {
-                    MessageBox.Show(this, "这个包里没有带上赞助码，去 GitHub 仓库看看也能找到。", "请作者喝咖啡",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-                using (var dlg = CreateSponsorDialog(img))
-                    dlg.ShowDialog(this);
-            }
-        }
-
-        /// <summary>v1.0.0：构建赞助码弹窗（拆出来供 --sponsortest 截图核对比例）。</summary>
-        internal Form CreateSponsorDialog(Image img)
-        {
-            var dlg = new Form
-            {
-                Text = "请作者喝杯咖啡",
-                BackColor = C_BG,
-                StartPosition = FormStartPosition.CenterParent,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                ShowInTaskbar = false,
-                AutoScaleMode = AutoScaleMode.Dpi,
-                Font = new Font("Microsoft YaHei UI", 9.5f),
-                ClientSize = new Size(368, 582)
-            };
-            if (_appIcon != null) dlg.Icon = _appIcon;
-            var tip = new Label
-            {
-                Text = "软件免费，作者靠咖啡续命。\n用得顺手就扫码请一杯；不请也没关系，软件照用。",
-                ForeColor = C_TX, BackColor = C_BG,
-                AutoSize = false, Size = new Size(320, 52),
-                Location = new Point(24, 14), TextAlign = ContentAlignment.MiddleCenter
-            };
-            var pic = new PictureBox
-            {
-                Size = new Size(320, 480),   // 原图 720×1080，2:3 同比例
-                Location = new Point(24, 78),
-                SizeMode = PictureBoxSizeMode.Zoom,
-                Image = img,
-                BackColor = Color.White
-            };
-            dlg.Controls.Add(tip);
-            dlg.Controls.Add(pic);
-            // 弹窗也是 WinForms 窗口，首次显示后同样挂上背景刷（防切窗口黑一下）
-            dlg.Shown += (s, ev) => WindowBackgroundFix.Apply(dlg, C_BG);
-            return dlg;
-        }
-
-        /// <summary>读取内嵌赞助码；读不到返回 null，由调用方给出明确提示（不静默）</summary>
-        internal static Image LoadSponsorImage()
-    {
-        try
-        {
-            var asm = typeof(MainForm).Assembly;
-            var res = asm.GetManifestResourceNames()
-                         .FirstOrDefault(n => n.EndsWith("sponsor.png", StringComparison.OrdinalIgnoreCase));
-            if (res == null) return null;
-            using (var s = asm.GetManifestResourceStream(res))
-            {
-                if (s == null) return null;
-                using (var tmp = Image.FromStream(s)) return new Bitmap(tmp);
-            }
-        }
-        catch { return null; }
-    }
-
     internal void ExitApp()
     {
         _reallyExit = true;
@@ -492,24 +412,6 @@ public partial class MainForm : Form
         tabBar.Controls.Add(_tabSchedule);
         tabBar.Controls.Add(_tabLog);
 
-        // v1.0.0：赞助码入口。页签栏最右边放一行不抢眼的小链接，
-        // 点了弹窗看码；不弹广告、不打扰正常使用。
-        _lnkSponsor = new LinkLabel
-        {
-            Text = "请作者喝杯咖啡",
-            AutoSize = false, Size = new Size(124, 22),
-            TextAlign = ContentAlignment.MiddleRight,
-            BackColor = C_BG,
-            LinkColor = C_SUB, ActiveLinkColor = C_PRI, VisitedLinkColor = C_SUB,
-            LinkBehavior = LinkBehavior.NeverUnderline,
-            Font = new Font("Microsoft YaHei UI", 9.5f),
-            Cursor = Cursors.Hand
-        };
-        _lnkSponsor.LinkClicked += (s, e) => ShowSponsor();
-        tabBar.Controls.Add(_lnkSponsor);
-        tabBar.Resize += (s, e) => PositionSponsorLink(tabBar);
-        PositionSponsorLink(tabBar);
-
         _pageRules = new Panel { Dock = DockStyle.Fill, BackColor = C_BG };
         _pageLog = new Panel { Dock = DockStyle.Fill, BackColor = C_BG, Padding = new Padding(14, 8, 14, 14), Visible = false };
         _pageFolders = new Panel { Dock = DockStyle.Fill, BackColor = C_BG, Visible = false };
@@ -606,14 +508,6 @@ public partial class MainForm : Form
         Controls.Add(tabBar);
         Controls.Add(header);
         SwitchTab(0);
-    }
-
-    /// <summary>v1.0.0：赞助链接贴页签栏右侧；下限 470 保证不压到第四个页签（x=350+104）。</summary>
-    private void PositionSponsorLink(Panel tabBar)
-    {
-        if (_lnkSponsor == null || _lnkSponsor.IsDisposed || tabBar == null) return;
-        int x = Math.Max(470, tabBar.ClientSize.Width - _lnkSponsor.Width - 16);
-        _lnkSponsor.Location = new Point(x, 12);
     }
 
     private Panel BuildHeader()

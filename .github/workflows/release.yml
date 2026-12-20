@@ -1,7 +1,7 @@
 name: Build and release
 
-# 每次 main 有新提交：读取 csproj 的 Version，
-# 如果对应的 Release 还不存在，就在 Windows 上编译并打包发布。
+# 每次 main 有新提交：读取 csproj 的 Version，在 Windows 上编译并打包，
+# 已存在同版本 Release 时更新其说明与附件（版本号不变，覆盖发布包）。
 on:
   push:
     branches: [main]
@@ -31,28 +31,10 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Version: $v"
 
-      - name: Check if release already exists
-        id: chk
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'github-actions'; Accept = 'application/vnd.github+json' }
-          try {
-            Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/tags/v${{ steps.ver.outputs.version }}" -Headers $headers -ErrorAction Stop | Out-Null
-            "exists=true" >> $env:GITHUB_OUTPUT
-            Write-Host "Release already exists"
-          } catch {
-            "exists=false" >> $env:GITHUB_OUTPUT
-            Write-Host "No release yet"
-          }
-
       - name: Build
-        if: steps.chk.outputs.exists != 'true'
         run: dotnet build src/FileOrganizer/FileOrganizer.csproj -c Release
 
       - name: Package zip
-        if: steps.chk.outputs.exists != 'true'
         shell: pwsh
         run: |
           $v = "${{ steps.ver.outputs.version }}"
@@ -64,24 +46,45 @@ jobs:
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/FileAutoOrganizer-v$v.zip" -CompressionLevel Optimal
           Get-ChildItem dist -File | Format-Table Name, Length
 
-      - name: Create release
-        if: steps.chk.outputs.exists != 'true'
+      - name: Publish or update release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $v = "${{ steps.ver.outputs.version }}"
           $repo = "${{ github.repository }}"
+          $assetName = "FileAutoOrganizer-v$v.zip"
+          $zip = "dist/$assetName"
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'github-actions'; Accept = 'application/vnd.github+json' }
-          $body = @{
+          $notes = Get-Content -Raw -Encoding UTF8 CHANGELOG.md
+          $payload = [System.Text.Encoding]::UTF8.GetBytes((@{
             tag_name = "v$v"
             name = "v$v"
-            body = (Get-Content -Raw -Encoding UTF8 CHANGELOG.md)
+            body = $notes
             draft = $false
             prerelease = $false
-          } | ConvertTo-Json
-          $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" -Headers $headers -Body $body -ContentType 'application/json; charset=utf-8'
-          $upload = ($rel.upload_url -replace '\{.*$', '') + "?name=FileAutoOrganizer-v$v.zip"
-          $zip = "dist/FileAutoOrganizer-v$v.zip"
+          } | ConvertTo-Json))
+
+          $existing = $null
+          try {
+            $existing = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/v$v" -Headers $headers -ErrorAction Stop
+          } catch {
+            Write-Host "No release for v$v yet, creating..."
+          }
+
+          if ($existing) {
+            Write-Host "Release v$v exists, updating notes and asset..."
+            foreach ($a in @($existing.assets)) {
+              if ($a.name -eq $assetName) {
+                Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$repo/releases/assets/$($a.id)" -Headers $headers | Out-Null
+              }
+            }
+            $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($existing.id)" -Headers $headers -Body $payload -ContentType 'application/json; charset=utf-8'
+          } else {
+            $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" -Headers $headers -Body $payload -ContentType 'application/json; charset=utf-8'
+          }
+
+          $upload = ($rel.upload_url -replace '\{.*$', '') + "?name=$assetName"
           Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -ContentType 'application/zip' -InFile $zip | Out-Null
-          Write-Host "Released v$v with $zip"
+          Write-Host "Published v$v with $zip"

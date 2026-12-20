@@ -71,6 +71,17 @@ public static class UndoEngine
             var dest = e.DestPath;
             var src = e.SourcePath;
 
+            // 2026-12-21：诊断沙箱里撤销同样只允许碰临时目录内的路径
+            if (ConfigStore.Sandboxed &&
+                (!ConfigStore.IsPathInSandbox(dest) || !ConfigStore.IsPathInSandbox(src) ||
+                 (!string.IsNullOrEmpty(e.BackupPath) && !ConfigStore.IsPathInSandbox(e.BackupPath)) ||
+                 (!string.IsNullOrEmpty(e.BackupTarget) && !ConfigStore.IsPathInSandbox(e.BackupTarget))))
+            {
+                r.Message = "跳过（诊断沙箱拒绝撤销临时目录之外的路径）";
+                log(LogKind.Skip, "撤销 " + label + "：" + r.Message);
+                return r;
+            }
+
             if (e.Kind == "文件夹")
             {
                 if (!Directory.Exists(dest))

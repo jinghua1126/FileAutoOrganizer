@@ -10,7 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>文件自动整理器</AssemblyName>
     <RootNamespace>FileOrganizer</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <!-- 本机未装 net48 targeting pack，直接用系统运行时程序集编译 -->
     <FrameworkPathOverride>C:\Windows\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
@@ -24,7 +24,6 @@
     <None Remove="Launcher\**" />
     <Content Remove="Launcher\**" />
     <EmbeddedResource Include="app.ico" />
-    <EmbeddedResource Include="sponsor.png" />
     <Reference Include="System.Web.Extensions" />
   </ItemGroup>
 </Project>
