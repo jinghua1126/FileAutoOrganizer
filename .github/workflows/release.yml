@@ -37,10 +37,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Runner 默认 ErrorActionPreference=Stop，gh 对不存在的 Release 返回非零会直接终止，先放宽
-          $ErrorActionPreference = 'Continue'
-          gh release view "v${{ steps.ver.outputs.version }}" *> $null
-          if ($LASTEXITCODE -eq 0) { "exists=true" >> $env:GITHUB_OUTPUT } else { "exists=false" >> $env:GITHUB_OUTPUT }
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'github-actions'; Accept = 'application/vnd.github+json' }
+          try {
+            Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/tags/v${{ steps.ver.outputs.version }}" -Headers $headers -ErrorAction Stop | Out-Null
+            "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "Release already exists"
+          } catch {
+            "exists=false" >> $env:GITHUB_OUTPUT
+            Write-Host "No release yet"
+          }
 
       - name: Build
         if: steps.chk.outputs.exists != 'true'
@@ -66,4 +71,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $v = "${{ steps.ver.outputs.version }}"
-          gh release create "v$v" "dist/FileAutoOrganizer-v$v.zip" --title "v$v" --notes-file CHANGELOG.md
+          $repo = "${{ github.repository }}"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'github-actions'; Accept = 'application/vnd.github+json' }
+          $body = @{
+            tag_name = "v$v"
+            name = "v$v"
+            body = (Get-Content -Raw -Encoding UTF8 CHANGELOG.md)
+            draft = $false
+            prerelease = $false
+          } | ConvertTo-Json
+          $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" -Headers $headers -Body $body -ContentType 'application/json; charset=utf-8'
+          $upload = ($rel.upload_url -replace '\{.*$', '') + "?name=FileAutoOrganizer-v$v.zip"
+          $zip = "dist/FileAutoOrganizer-v$v.zip"
+          Invoke-RestMethod -Method Post -Uri $upload -Headers $headers -ContentType 'application/zip' -InFile $zip | Out-Null
+          Write-Host "Released v$v with $zip"
