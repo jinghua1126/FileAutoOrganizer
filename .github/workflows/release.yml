@@ -1,0 +1,67 @@
+name: Build and release
+
+# 每次 main 有新提交：读取 csproj 的 Version，
+# 如果对应的 Release 还不存在，就在 Windows 上编译并打包发布。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $m = Select-String -Path src/FileOrganizer/FileOrganizer.csproj -Pattern '<Version>([^<]+)</Version>'
+          if (-not $m) { throw 'Version tag not found in csproj' }
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $v"
+
+      - name: Check if release already exists
+        id: chk
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $null = gh release view "v${{ steps.ver.outputs.version }}" 2>&1
+          if ($LASTEXITCODE -eq 0) { "exists=true" >> $env:GITHUB_OUTPUT } else { "exists=false" >> $env:GITHUB_OUTPUT }
+
+      - name: Build
+        if: steps.chk.outputs.exists != 'true'
+        run: dotnet build src/FileOrganizer/FileOrganizer.csproj -c Release
+
+      - name: Package zip
+        if: steps.chk.outputs.exists != 'true'
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $stage = "dist/pkg"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "src/FileOrganizer/bin/Release/文件自动整理器.exe" $stage
+          Copy-Item "docs/user-guide.docx" (Join-Path $stage "文件自动整理器-操作指南.docx")
+          Copy-Item "docs/sample-rules.csv" (Join-Path $stage "规则示例(可编辑).csv")
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/FileAutoOrganizer-v$v.zip" -CompressionLevel Optimal
+          Get-ChildItem dist -File | Format-Table Name, Length
+
+      - name: Create release
+        if: steps.chk.outputs.exists != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          gh release create "v$v" "dist/FileAutoOrganizer-v$v.zip" --title "v$v" --notes-file CHANGELOG.md

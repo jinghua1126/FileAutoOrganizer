@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>12</LangVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>文件自动整理器</AssemblyName>
+    <RootNamespace>FileOrganizer</RootNamespace>
+    <Version>1.0.0</Version>
+    <!-- 本机未装 net48 targeting pack，直接用系统运行时程序集编译 -->
+    <FrameworkPathOverride>C:\Windows\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 启动器源码保留，但不参与编译 -->
+    <Compile Remove="Launcher\**" />
+    <None Remove="Launcher\**" />
+    <Content Remove="Launcher\**" />
+    <EmbeddedResource Include="app.ico" />
+    <EmbeddedResource Include="sponsor.png" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>
